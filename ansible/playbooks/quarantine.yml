@@ -1,0 +1,81 @@
+---
+- name: "[Guardrail] Validate Target IP Against Critical Node Allowlist"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../inventory/group_vars/all.yml
+  tasks:
+    - name: Validate required inputs
+      ansible.builtin.assert:
+        that:
+          - target_ip is defined
+          - mode in ['acl', 'vlan']
+          - action in ['isolate', 'release']
+          - audit_id is defined
+        fail_msg: "Required extra vars: target_ip, mode (acl|vlan), action (isolate|release), audit_id"
+
+    - name: Enforce Critical-Node Allowlist (PROTECTED_NODE Guardrail)
+      ansible.builtin.fail:
+        msg: "PROTECTED_NODE: Target IP {{ target_ip }} is on the critical-node allowlist and CANNOT be quarantined!"
+      when:
+        - action == 'isolate'
+        - target_ip in quarantine_allowlist
+
+- name: "[ACL Mode] Atomically Add/Remove target_ip in nftables quarantine_ips Set on Core MLS"
+  hosts: frr_core_mls
+  gather_facts: false
+  tasks:
+    - name: Isolate target_ip via nftables quarantine_ips set
+      when: mode == 'acl' and action == 'isolate'
+      ansible.builtin.shell: "nft add element inet filter quarantine_ips { {{ target_ip }} }"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Release target_ip from nftables quarantine_ips set
+      when: mode == 'acl' and action == 'release'
+      ansible.builtin.shell: "nft delete element inet filter quarantine_ips { {{ target_ip }} } 2>/dev/null || true"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+- name: "[VLAN Mode] Move Target Port to Quarantine VLAN 99 or Restore Original VLAN"
+  hosts: "{{ switch_host | default('localhost') }}"
+  gather_facts: false
+  tasks:
+    - name: Save previous VLAN tag and move port to Quarantine VLAN 99
+      when: mode == 'vlan' and action == 'isolate' and inventory_hostname != 'localhost'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        PREV_VLAN=$(bridge vlan show dev {{ switch_port }} | awk '/PVID/{print $2; exit}')
+        echo "${PREV_VLAN:-30}" > "/var/tmp/quarantine_{{ audit_id }}_{{ switch_port }}.vlan"
+        bridge vlan del dev {{ switch_port }} vid "${PREV_VLAN:-30}" 2>/dev/null || true
+        bridge vlan add dev {{ switch_port }} vid 99 pvid untagged
+        echo "Moved {{ inventory_hostname }}:{{ switch_port }} from VLAN ${PREV_VLAN:-30} -> VLAN 99"
+      args:
+        executable: /bin/bash
+
+    - name: Restore original VLAN tag on release
+      when: mode == 'vlan' and action == 'release' and inventory_hostname != 'localhost'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        STATE_FILE="/var/tmp/quarantine_{{ audit_id }}_{{ switch_port }}.vlan"
+        ORIG_VLAN=$(cat "${STATE_FILE}" 2>/dev/null || echo "30")
+        bridge vlan del dev {{ switch_port }} vid 99 2>/dev/null || true
+        bridge vlan add dev {{ switch_port }} vid "${ORIG_VLAN}" pvid untagged
+        rm -f "${STATE_FILE}"
+        echo "Restored {{ inventory_hostname }}:{{ switch_port }} -> VLAN ${ORIG_VLAN}"
+      args:
+        executable: /bin/bash
+
+- name: "[Audit] Record Quarantine Action Locally"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Append quarantine audit entry
+      ansible.builtin.lineinfile:
+        path: "/tmp/securechain_quarantine_audit.log"
+        create: true
+        line: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }} | audit_id={{ audit_id }} | action={{ action }} | mode={{ mode }} | target_ip={{ target_ip }}"

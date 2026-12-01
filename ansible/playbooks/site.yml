@@ -1,0 +1,30 @@
+---
+- name: "[1/5] Configure ISP Router (WAN Gateway — eth0 Ready for Future AWS Cloud)"
+  hosts: frr_isp
+  gather_facts: false
+  roles:
+    - frr_isp
+
+- name: "[2/5] Configure Redundant Edge Routers (FRR OSPF, NAT, Stateful WAN Firewall)"
+  hosts: frr_edge
+  gather_facts: false
+  roles:
+    - frr_edge
+
+- name: "[3/5] Configure Core Multilayer Switches (VLAN Bridge, SVIs, VRRP, OSPF, Zero-Trust FW)"
+  hosts: frr_core_mls
+  gather_facts: false
+  roles:
+    - frr_core_mls
+
+- name: "[4/5] Configure All L2 Access & Distribution Switches (802.1Q VLANs & STP)"
+  hosts: l2_switches
+  gather_facts: false
+  roles:
+    - l2_switch
+
+- name: "[5/5] Configure All 22 Endpoints, MQTT Broker, Modbus PLC & IoT Simulators"
+  hosts: endpoints
+  gather_facts: false
+  roles:
+    - endpoint

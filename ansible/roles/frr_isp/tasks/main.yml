@@ -1,0 +1,21 @@
+---
+- name: Configure ISP-Router WAN gateway interface and simulated external target
+  ansible.builtin.shell: |
+    set -euo pipefail
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
+    ip link set lo up
+
+    # eth1 connects to Switch2 -> EdgeRouter1 (.2) & EdgeRouter2 (.3)
+    # eth0 is intentionally left unconfigured for future AWS Cloud / Internet uplink
+    ip link set eth1 up
+    ip addr replace {{ customer_link_ip }} dev eth1
+
+    # Simulated public WAN endpoint for verifying Edge NAT & WAN firewall policies
+    ip link show dum0 >/dev/null 2>&1 || ip link add dum0 type dummy
+    ip link set dum0 up
+    ip addr replace {{ wan_test_ip }} dev dum0
+  args:
+    executable: /bin/bash
+  changed_when: false

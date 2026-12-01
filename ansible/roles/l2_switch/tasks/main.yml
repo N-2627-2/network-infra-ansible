@@ -1,0 +1,44 @@
+---
+- name: Configure flat L2 bridge (WAN Switch2)
+  when: not (vlan_filtering | default(true))
+  ansible.builtin.shell: |
+    set -euo pipefail
+    sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null 2>&1 || true
+    ip link del br0 2>/dev/null || true
+    ip link add name br0 type bridge vlan_filtering 0 stp_state 1 forward_delay 200 mcast_snooping 0 priority {{ stp_priority }}
+    ip link set br0 up
+    {% for iface in flat_ports %}
+    ip link set {{ iface }} up
+    ip link set {{ iface }} master br0
+    {% endfor %}
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Configure 802.1Q VLAN-aware L2 bridge with trunk & access ports
+  when: vlan_filtering | default(true)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null 2>&1 || true
+    ip link del br0 2>/dev/null || true
+    ip link add name br0 type bridge vlan_filtering 1 stp_state 1 forward_delay 200 mcast_snooping 0 priority {{ stp_priority }}
+    ip link set br0 up
+
+    {% for p in trunk_ports %}
+    ip link set {{ p.iface }} up
+    ip link set {{ p.iface }} master br0
+    bridge vlan del dev {{ p.iface }} vid 1 2>/dev/null || true
+    {% for vid in p.vlans %}
+    bridge vlan add dev {{ p.iface }} vid {{ vid }}
+    {% endfor %}
+    {% endfor %}
+
+    {% for p in access_ports %}
+    ip link set {{ p.iface }} up
+    ip link set {{ p.iface }} master br0
+    bridge vlan del dev {{ p.iface }} vid 1 2>/dev/null || true
+    bridge vlan add dev {{ p.iface }} vid {{ p.vlan }} pvid untagged
+    {% endfor %}
+  args:
+    executable: /bin/bash
+  changed_when: false

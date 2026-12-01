@@ -1,0 +1,28 @@
+---
+warehouse_supernet: "10.20.0.0/16"
+aws_vpc_cidr: "10.0.0.0/16"
+wan_test_target: "203.0.113.10"
+
+mqtt_broker_ip: "10.20.10.20"
+filling_plc_ip: "10.20.40.10"
+packing_station_ip: "10.20.40.11"
+rogue_sensor_ip: "10.20.30.45"
+
+quarantine_allowlist:
+  - "10.20.10.1"
+  - "10.20.10.10"
+  - "10.20.10.15"
+  - "10.20.10.20"
+  - "10.20.40.10"
+  - "10.20.90.10"
+
+warehouse_vlans:
+  - { id: 10, name: "Servers", subnet: "10.20.10.0/24", prefix: "10.20.10" }
+  - { id: 20, name: "Corporate", subnet: "10.20.20.0/24", prefix: "10.20.20" }
+  - { id: 30, name: "IoT", subnet: "10.20.30.0/24", prefix: "10.20.30" }
+  - { id: 40, name: "OT-Production", subnet: "10.20.40.0/24", prefix: "10.20.40" }
+  - { id: 50, name: "Corp-Wireless", subnet: "10.20.50.0/24", prefix: "10.20.50" }
+  - { id: 60, name: "Guest-Wireless", subnet: "10.20.60.0/24", prefix: "10.20.60" }
+  - { id: 70, name: "Voice", subnet: "10.20.70.0/24", prefix: "10.20.70" }
+  - { id: 90, name: "Management", subnet: "10.20.90.0/24", prefix: "10.20.90" }
+  - { id: 99, name: "Quarantine", subnet: "10.20.99.0/24", prefix: "10.20.99" }

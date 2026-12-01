@@ -1,0 +1,105 @@
+---
+- name: Configure EdgeRouter interfaces, FRR OSPF, NAT, and Stateful WAN Firewall
+  ansible.builtin.shell: |
+    set -euo pipefail
+    mkdir -p /run/frr /etc/frr
+
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
+    ip link set lo up
+
+    # 1. Interfaces (eth0=WAN, eth1=MLS0 MASTER, eth2=MLS1 BACKUP)
+    ip link set eth0 up && ip addr replace {{ wan_ip }} dev eth0
+    ip link set eth1 up && ip addr replace {{ mls0_ip }} dev eth1
+    ip link set eth2 up && ip addr replace {{ mls1_ip }} dev eth2
+    sysctl -w net.ipv4.conf.eth0.rp_filter=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.eth1.rp_filter=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.eth2.rp_filter=0 >/dev/null 2>&1 || true
+
+    # Default route to ISP-Router
+    ip route replace default via {{ wan_gw }} dev eth0
+
+    # 2. FRR OSPF Area 0 (prefer MLS0 MASTER cost=10 over MLS1 BACKUP cost=100 for symmetric stateful NAT/FW return)
+    cat > /etc/frr/vtysh.conf <<'EOF'
+    service integrated-vtysh-config
+    EOF
+
+    cat > /etc/frr/frr.conf <<EOF
+    frr defaults traditional
+    hostname {{ inventory_hostname }}
+    !
+    interface eth1
+     ip ospf network point-to-point
+     ip ospf cost 10
+     ip ospf hello-interval 2
+     ip ospf dead-interval 8
+    !
+    interface eth2
+     ip ospf network point-to-point
+     ip ospf cost 100
+     ip ospf hello-interval 2
+     ip ospf dead-interval 8
+    !
+    router ospf
+     ospf router-id {{ router_id }}
+     network 10.255.1.0/28 area 0
+     default-information originate always metric {{ ospf_default_metric }}
+    !
+    line vty
+    !
+    EOF
+
+    chown -R frr:frr /etc/frr /run/frr
+    pkill -x ospfd 2>/dev/null || true
+    pkill -x zebra 2>/dev/null || true
+    sleep 0.3
+    /usr/lib/frr/zebra -d -u frr -g frr -A 127.0.0.1 -f /etc/frr/frr.conf
+    sleep 0.3
+    /usr/lib/frr/ospfd -d -u frr -g frr -A 127.0.0.1 -f /etc/frr/frr.conf
+
+    # 3. Stateful WAN Firewall + Authorized-VLAN Source NAT (nftables)
+    # Includes prerouting NAT hook (-100) so masqueraded return traffic is properly un-NATed.
+    cat > /etc/nftables.conf <<'NFT'
+    flush ruleset
+
+    table ip nat {
+      set nat_allowed {
+        type ipv4_addr
+        flags interval
+        elements = { 10.20.10.0/24, 10.20.20.0/24, 10.20.50.0/24, 10.20.60.0/24, 10.20.90.0/24 }
+      }
+      chain prerouting {
+        type nat hook prerouting priority -100; policy accept;
+      }
+      chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        oifname "eth0" ip saddr @nat_allowed counter masquerade
+      }
+    }
+
+    table inet filter {
+      chain input {
+        type filter hook input priority 0; policy accept;
+        ct state established,related accept
+        ct state invalid drop
+        iifname "eth0" udp dport {{ wg_port }} counter accept
+        iifname "eth0" ip protocol icmp counter accept
+        iifname "eth0" counter drop
+      }
+
+      chain forward {
+        type filter hook forward priority 0; policy accept;
+        ct state established,related accept
+        ct state invalid drop
+        iifname "eth0" counter drop
+        oifname "eth0" ip saddr 10.20.30.0/24 counter drop
+        oifname "eth0" ip saddr 10.20.40.0/24 counter drop
+        ip saddr 10.20.99.0/24 counter drop
+      }
+    }
+    NFT
+    nft -f /etc/nftables.conf
+  args:
+    executable: /bin/bash
+  changed_when: false

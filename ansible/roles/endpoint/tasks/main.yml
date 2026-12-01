@@ -1,0 +1,55 @@
+---
+- name: Configure endpoint IP address, default gateway, and workload daemon
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ip link set lo up
+    ip link set eth0 up
+    ip addr flush dev eth0 || true
+    ip addr add {{ host_ip }} dev eth0
+    ip route replace default via {{ host_gw }} dev eth0
+    echo "nameserver 8.8.8.8" > /etc/resolv.conf
+
+    stop_pid() {
+      local pidfile="$1"
+      if [[ -f "${pidfile}" ]]; then
+        kill "$(cat "${pidfile}")" 2>/dev/null || true
+        rm -f "${pidfile}"
+      fi
+    }
+
+    {% if node_role == 'mqtt_broker' %}
+    cat > /etc/mosquitto/conf.d/securechain.conf <<'MCFG'
+    listener 1883 0.0.0.0
+    allow_anonymous true
+    persistence false
+    user root
+    log_dest stdout
+    MCFG
+    pkill -x mosquitto 2>/dev/null || true
+    stop_pid /run/sc_telemetry.pid
+    sleep 0.3
+    setsid mosquitto -c /etc/mosquitto/conf.d/securechain.conf </dev/null >/var/log/mosquitto_stdout.log 2>&1 &
+    setsid /usr/local/bin/python3 /opt/telemetry_api.py </dev/null >/var/log/telemetry_api.log 2>&1 &
+    echo $! > /run/sc_telemetry.pid
+    {% elif node_role == 'plc' %}
+    stop_pid /run/sc_plc.pid
+    sleep 0.2
+    setsid /usr/local/bin/python3 /opt/sim_scripts/modbus_plc.py </dev/null >/var/log/modbus_plc.log 2>&1 &
+    echo $! > /run/sc_plc.pid
+    {% elif node_role == 'iot_sensors' %}
+    stop_pid /run/sc_mqtt.pid
+    stop_pid /run/sc_sim.pid
+    sleep 0.2
+    setsid /usr/local/bin/python3 /opt/sim_scripts/mqtt_sensors.py --mode all </dev/null >/var/log/mqtt_sensors.log 2>&1 &
+    echo $! > /run/sc_mqtt.pid
+    setsid /usr/local/bin/python3 /opt/sim_scripts/simulator_v1.py </dev/null >/var/log/simulator_v1.log 2>&1 &
+    echo $! > /run/sc_sim.pid
+    {% elif node_role in ['scanner', 'tracker', 'packing'] %}
+    stop_pid /run/sc_mqtt.pid
+    sleep 0.2
+    setsid /usr/local/bin/python3 /opt/sim_scripts/mqtt_sensors.py --mode {{ node_role }} </dev/null >/var/log/mqtt_sensors.log 2>&1 &
+    echo $! > /run/sc_mqtt.pid
+    {% endif %}
+  args:
+    executable: /bin/bash
+  changed_when: false
